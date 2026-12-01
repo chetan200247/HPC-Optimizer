@@ -19,7 +19,7 @@ tensorflow>=2.15      # LSTMForecaster
 reportlab>=4.0
 
 # Optimisation (LP / MIP solver)
-pulp>=2.7
+pulp>=2.7,<4      # PuLP 4 removed LpVariable(lowBound=...) / PULP_CBC_CMD used by optimizer.py
 
 # Visualisation
 matplotlib>=3.7
