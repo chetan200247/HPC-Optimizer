@@ -1,0 +1,28 @@
+[project]
+name = "hpc-carbon-optimizer"
+version = "1.0.0"
+description = "Carbon-aware scheduling for data centres: forecast grid carbon intensity and shift flexible workloads into low-carbon windows."
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+# Correctness-focused rule set: pyflakes (F), pycodestyle errors (E4/E7/E9)
+# and flake8-bugbear (B). Purely stylistic rules are deliberately left off.
+select = ["E4", "E7", "E9", "F", "B"]
+ignore = [
+    "E701", "E702",   # compact one-line statements are used deliberately in the dashboard
+    "E402",           # scripts insert the project root into sys.path before importing
+]
+
+[tool.ruff.lint.per-file-ignores]
+# _report_content.py is exec'd by generate_report.py, which defines its helpers
+"scripts/_report_content.py" = ["F821"]
