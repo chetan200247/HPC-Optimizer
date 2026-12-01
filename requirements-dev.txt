@@ -13,6 +13,10 @@ scikit-learn>=1.3
 statsmodels>=0.14
 prophet>=1.1
 xgboost>=2.0
+tensorflow>=2.15      # LSTMForecaster
+
+# Report PDFs (scripts/generate_*.py)
+reportlab>=4.0
 
 # Optimisation (LP / MIP solver)
 pulp>=2.7
@@ -23,7 +27,7 @@ seaborn>=0.12
 plotly>=5.17
 
 # Dashboard
-streamlit>=1.28
+streamlit>=1.50
 
 # Notebooks
 jupyter>=1.0

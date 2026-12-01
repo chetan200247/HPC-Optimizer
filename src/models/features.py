@@ -111,12 +111,20 @@ def _add_rolling_features(df: pd.DataFrame) -> pd.DataFrame:
 
     We shift by 1 before rolling so each row's rolling feature uses only PAST
     values (no leakage of the current hour into its own predictor).
-    The 24h and 168h rolling means already exist in the supply file; here we
-    add a 6h mean and rolling standard deviations (volatility).
+    Adds 6h/24h/168h rolling means and 6h/24h/168h rolling standard
+    deviations (volatility), all computed from past values only.
     """
     shifted = df[TARGET].shift(1)
 
     df["ci_roll_mean_6h"]  = shifted.rolling(6,   min_periods=1).mean()
+
+    # The supply file's ci_rolling_24h / ci_rolling_7d INCLUDE the current
+    # hour, i.e. they contain the target itself — target leakage at training
+    # time, and inconsistent with forecast time, where the recursive
+    # forecasters compute them from past values only. Overwrite them here with
+    # past-only (shift-1) versions so training and forecasting match.
+    df["ci_rolling_24h"] = shifted.rolling(24,  min_periods=1).mean()
+    df["ci_rolling_7d"]  = shifted.rolling(168, min_periods=1).mean()
     df["ci_roll_std_6h"]   = shifted.rolling(6,   min_periods=1).std()
     df["ci_roll_std_24h"]  = shifted.rolling(24,  min_periods=1).std()
     df["ci_roll_std_168h"] = shifted.rolling(168, min_periods=1).std()

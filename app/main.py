@@ -18,14 +18,15 @@ throughout the rest of the project — shown explicitly labelled as "ET".
 Run locally:   streamlit run app/main.py
 """
 
+import html
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.express as px
 import plotly.io as pio
 import requests
 import streamlit as st
@@ -45,6 +46,11 @@ pio.templates.default = "plotly+big"
 # ── Config & palette ──────────────────────────────────────────────────────────
 
 DATA = Path(__file__).parent / "data"
+
+# Single source of truth for the Time-of-Use tariff (pure numpy/pandas, so it
+# adds no runtime dependencies to the slim deployment).
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from src.models.pricing import tou_price, _period  # noqa: E402
 
 st.set_page_config(
     page_title="Carbon-Aware Scheduling",
@@ -211,12 +217,8 @@ def _eia_key():
 
 
 def _tou_price(ts):
-    """Representative Time-of-Use tariff ($/MWh) by season and local hour."""
-    summer = ts.month in (6, 7, 8, 9)
-    h = ts.hour
-    tier = "off" if h < 7 else "peak" if 17 <= h < 22 else "shoulder"
-    return {"off": 28 if summer else 25, "shoulder": 52 if summer else 45,
-            "peak": 95 if summer else 75}[tier]
+    """Representative Time-of-Use tariff ($/MWh) — src/models/pricing.py."""
+    return tou_price(ts)
 
 
 FACILITY_TZ = "America/New_York"   # ORNL Summit / TVA — Eastern Time, matching
@@ -359,10 +361,7 @@ def confidence_label(p25, p75):
 
 def _tier_label(ts):
     """Named ToU period for a timestamp — off-peak / shoulder / peak."""
-    h = ts.hour
-    if h < 7: return "Off-Peak"
-    if 17 <= h < 22: return "Peak"
-    return "Shoulder"
+    return {"off": "Off-Peak", "shoulder": "Shoulder", "peak": "Peak"}[_period(ts.hour)]
 
 
 def find_recommended_windows(nodes, duration, deadline_hours, ci, price, weight,
@@ -434,7 +433,7 @@ st.sidebar.markdown(
 
 def nav(label, page_id):
     active = st.session_state.page == page_id
-    if st.sidebar.button(label, use_container_width=True,
+    if st.sidebar.button(label, width="stretch",
                          type="primary" if active else "secondary", key="nav_" + page_id):
         st.session_state.page = page_id
         st.rerun()
@@ -481,7 +480,7 @@ if st.session_state.page == "ops":
             f"<span class='tooltip-wrap' style='font-size:1.15rem;color:#000000;'>ⓘ"
             f"<span class='tooltip-body'>{tooltip}</span></span></div>",
             unsafe_allow_html=True)
-        if bc.button("🔄 Refresh", key="refresh", use_container_width=True):
+        if bc.button("🔄 Refresh", key="refresh", width="stretch"):
             st.session_state.last_refresh = pd.Timestamp.now(tz=FACILITY_TZ).tz_localize(None)
             st.cache_data.clear(); st.rerun()
 
@@ -524,7 +523,7 @@ if st.session_state.page == "ops":
                  "Deadline (ET)": (NOW + pd.Timedelta(hours=12)).floor("h")},
             ])
         edited = st.data_editor(
-            st.session_state.job_batch, num_rows="dynamic", use_container_width=True, key="job_editor",
+            st.session_state.job_batch, num_rows="dynamic", width="stretch", key="job_editor",
             column_config={
                 "Job Name": st.column_config.TextColumn(width="medium",
                                                         help="A label for the job (optional)"),
@@ -587,7 +586,7 @@ if st.session_state.page == "ops":
             if res:
                 results.append(res)
             elif err:
-                skipped.append(f"**{nm or 'a job'}** — {err}")
+                skipped.append(f"**{html.escape(nm or 'a job')}** — {err}")
 
         if skipped:
             st.warning("Skipped: " + "; ".join(skipped))
@@ -667,7 +666,7 @@ if st.session_state.page == "ops":
                 if n_pages > 1:
                     pv, lbl, nx = st.columns([1, 3, 1], vertical_alignment="center")
                     if pv.button("◀ Prev", key=f"prev_{page_key}", disabled=page == 0,
-                                use_container_width=True):
+                                width="stretch"):
                         st.session_state[pg_key] = page - 1
                         st.rerun()
                     lbl.markdown(
@@ -676,7 +675,7 @@ if st.session_state.page == "ops":
                         f"{min(start_i+per_page, len(options))} of {len(options)}</div>",
                         unsafe_allow_html=True)
                     if nx.button("Next ▶", key=f"next_{page_key}", disabled=page >= n_pages - 1,
-                                use_container_width=True):
+                                width="stretch"):
                         st.session_state[pg_key] = page + 1
                         st.rerun()
 
@@ -709,7 +708,7 @@ if st.session_state.page == "ops":
                     b = r["best"]
                     start_html = ("<b style='color:#15803d;'>Now</b>" if b["start"] == 0
                                  else f"<b style='color:#15803d;'>{fmt_clock(b['ts'])}</b> (+{b['start']}h)")
-                    srows += (f"<tr><td>{r['name']}</td><td>{r['nodes']:,}</td><td>{r['duration']}</td>"
+                    srows += (f"<tr><td>{html.escape(r['name'])}</td><td>{r['nodes']:,}</td><td>{r['duration']}</td>"
                              f"<td>{fmt_clock(r['deadline_dt'])}</td><td>{start_html}</td>"
                              f"<td>{b['carbon_saved_kg']:,.0f} kg CO₂</td>"
                              f"<td>${b['cost_saved_usd']:,.0f}</td>"
@@ -796,7 +795,9 @@ if st.session_state.page == "ops":
         st.markdown("<div style='height:14px;'></div>"
                     "<div class='section-h' style='font-size:1rem;'>48-Hour Forecast — "
                     "Carbon Intensity &amp; Electricity Price</div>", unsafe_allow_html=True)
-        sigma = 0.05 + 0.005 * np.arange(len(CI))          # widening 95% band
+        # Illustrative widening envelope (±5% growing to ±29% at h+48) — NOT a
+        # statistical prediction interval, so it is not labelled as one.
+        sigma = 0.05 + 0.005 * np.arange(len(CI))
         upper, lower = CI * (1 + sigma), CI * (1 - sigma)
         x_times = pd.date_range(start=NOW, periods=len(CI), freq="h")
         fig = go.Figure()
@@ -805,7 +806,7 @@ if st.session_state.page == "ops":
         fig.add_trace(go.Scatter(x=x_times, y=lower, mode="lines",
                                  line=dict(width=0), fill="tonexty",
                                  fillcolor="rgba(21,128,61,0.15)", hoverinfo="skip",
-                                 name="Confidence Band (95%)"))
+                                 name="Illustrative Uncertainty Band"))
         fig.add_trace(go.Scatter(x=x_times, y=CI, mode="lines",
                                  line=dict(color=GREEN, width=3),
                                  name="Carbon Intensity (gCO₂/kWh)"))
@@ -831,7 +832,7 @@ if st.session_state.page == "ops":
             yaxis=dict(title="gCO₂/kWh"),
             yaxis2=dict(title="$/MWh", overlaying="y", side="right", showgrid=False),
             legend=dict(orientation="h", y=1.2, x=0), plot_bgcolor="white")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -860,7 +861,7 @@ elif st.session_state.page == "csrd":
                     "<span class='sub'>(5-Day Sample)</span></div>", unsafe_allow_html=True)
         note_banner(
             "These figures come from <b>5 observed ORNL Summit snapshot days</b> "
-            "(2020-01-20, 2020-08-20, 2021-02-20, 2021-08-10, 2022-01-20 — 120 node-hours "
+            "(2020-01-20, 2020-08-20, 2021-02-20, 2021-08-10, 2022-01-20 — 120 cluster-hours "
             "of per-node telemetry), matched against TVA grid carbon intensity for the same "
             "hours and projected to an annual figure. This is the facility's own demand-side "
             "savings potential from carbon-aware scheduling.")
@@ -873,7 +874,7 @@ elif st.session_state.page == "csrd":
         m3.markdown(card("Total Carbon Emission", f"{kpis['total_baseline_kg_5d']:,.0f}", "kg CO₂",
                          sub="As-is baseline, across all 5 sample days", icon="🏭",
                          info="Sum of baseline (as-is, unscheduled) emissions across all 120 "
-                              "node-hours in the 5-day sample — the reference total that the "
+                              "cluster-hours in the 5-day sample — the reference total that the "
                               "savings figures above are measured against."),
                    unsafe_allow_html=True)
         m4.markdown(card("Baseline Emissions Intensity", f"{intensity_g_per_nodehour:.0f}", "gCO₂/node-hr",
@@ -919,7 +920,7 @@ elif st.session_state.page == "csrd":
         fig.update_layout(height=240, margin=dict(l=10, r=60, t=10, b=10),
                           xaxis=dict(title="tCO₂ / year", range=[0, kpis["annual_unconstrained_tco2"]*1.4]),
                           plot_bgcolor="white", yaxis=dict(autorange="reversed"))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
         if flex_pct != 30:
             st.caption("The unconstrained tier is scaled exactly (verified linear in the underlying "
                       "data across 20/30/40%). The capacity-aware and realistic tiers are scaled by "
@@ -948,13 +949,13 @@ elif st.session_state.page == "csrd":
         fig.add_trace(go.Bar(x=byday["snapshot_date"], y=byday["saved"],
                              name="Carbon saved", marker_color=RED,
                              text=[f"−{s:,.0f} kg ({p:.1f}%)" for s, p in
-                                  zip(byday["saved"], byday["saved_pct"])],
+                                  zip(byday["saved"], byday["saved_pct"], strict=True)],
                              textposition="outside"))
         fig.update_layout(height=340, margin=dict(l=10, r=10, t=30, b=10), barmode="stack",
                           xaxis_title="Snapshot date", yaxis_title="Total carbon (kg CO₂)",
                           plot_bgcolor="white", legend=dict(orientation="h", y=1.12),
                           uniformtext=dict(minsize=9, mode="hide"))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     st.write("")
 
@@ -986,7 +987,7 @@ elif st.session_state.page == "csrd":
         fig.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10),
                           xaxis_title="Month", yaxis_title="Mean CI (gCO₂/kWh)",
                           plot_bgcolor="white")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         st.markdown("<div style='height:10px;'></div>"
                     "<div class='section-h' style='font-size:1.05rem;'>TVA Grid Energy Mix</div>",
@@ -1043,7 +1044,7 @@ elif st.session_state.page == "csrd":
                                    marker_colors=[cmap.get(f, GREY) for f in fm["fuel"]]))
             fig.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10),
                               showlegend=True, legend=dict(font=dict(size=10)))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
     st.write("")
 
@@ -1058,10 +1059,10 @@ elif st.session_state.page == "csrd":
     if methodology_pdf.exists():
         fn2.download_button("📄 Methodology (PDF)", methodology_pdf.read_bytes(),
                             "CSRD_Methodology_Audit_Trail.pdf", "application/pdf",
-                            use_container_width=True)
+                            width="stretch")
     csv = integ.to_csv(index=False).encode()
     fn3.download_button("📥 Audit data (CSV)", csv, "csrd_carbon_audit.csv", "text/csv",
-                        use_container_width=True)
+                        width="stretch")
 
 
 st.markdown("---")

@@ -1,5 +1,7 @@
 # HPC Carbon Optimizer
 
+[![CI](https://github.com/chetan200247/HPC-Optimizer/actions/workflows/ci.yml/badge.svg)](https://github.com/chetan200247/HPC-Optimizer/actions/workflows/ci.yml)
+
 **IS6611 Applied Research in Business Analytics — Group 11**  
 Carbon Emission Reduction in Data Centres through Smart Scheduling
 
@@ -26,19 +28,35 @@ hpc-carbon-optimizer/
 │   ├── raw/                     # ORNL .parquet files + supply_all_years.csv (gitignored)
 │   └── processed/               # Pipeline outputs (gitignored)
 ├── src/
+│   ├── acquisition/
+│   │   └── eia_fetcher.py       # EIA API client (paginated, idempotent)
 │   ├── data/
 │   │   ├── demand_processor.py  # ORNL parquet → hourly cluster metrics
 │   │   ├── supply_processor.py  # TVA CSV → carbon intensity per hour
 │   │   └── integrator.py        # Merge demand + supply, compute carbon metrics
-│   ├── models/                  # Forecasting & optimisation (Phase 3)
+│   ├── models/
+│   │   ├── features.py          # 27 engineered forecasting features
+│   │   ├── evaluation.py        # time split, metrics, rolling-origin harness
+│   │   ├── forecaster.py        # Naive, SARIMA, Prophet, XGBoost, LSTM, sklearn models
+│   │   ├── optimizer.py         # Greedy, LP (PuLP/CBC), carbon-blind, load-shift LP, carbon+cost
+│   │   ├── pricing.py           # Representative Time-of-Use tariff
+│   │   └── simulator.py         # Event-driven scheduler with preemption
 │   └── utils/
 │       └── logger.py
 ├── pipelines/
 │   └── run_integration.py       # CLI runner for the integration phase
 ├── notebooks/
 │   ├── 01_data_acquisition.ipynb
-│   └── 02_data_integration.ipynb
-└── app/                         # Streamlit dashboard (Phase 4)
+│   ├── 02_data_integration.ipynb
+│   ├── 03_descriptive_eda.ipynb
+│   ├── 04_forecasting.ipynb
+│   └── 05_optimisation.ipynb
+├── scripts/                     # Dashboard data build, report PDFs, CAISO & per-fuel experiments
+├── diagrams/                    # As-is / to-be / architecture diagrams (draw.io)
+├── docs/                        # PROJECT_GUIDE.md, DEPLOY.md, report/ (full report + companion PDFs)
+├── tests/                       # pytest suite (pipeline, schedulers, pricing, dashboard smoke test)
+├── .github/workflows/ci.yml     # CI: ruff lint + pytest on every push and pull request
+└── app/                         # Streamlit dashboard (Phase 5) + precomputed app/data/
 ```
 
 ---
@@ -108,6 +126,23 @@ jupyter notebook notebooks/
 |----------|-------------|
 | `01_data_acquisition.ipynb` | Schema inspection, GPU threshold validation, EIA API fetch |
 | `02_data_integration.ipynb` | Run pipeline, visualise demand/supply profiles, carbon savings |
+| `03_descriptive_eda.ipynb` | Descriptive EDA incl. the "moving clean window" finding |
+| `04_forecasting.ipynb` | 48h carbon-intensity forecasting, rolling-origin model comparison |
+| `05_optimisation.ipynb` | Greedy vs LP scheduling, load-shift LP, savings hierarchy |
+
+---
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt pytest ruff
+ruff check .        # lint (rules configured in pyproject.toml)
+pytest              # unit tests + headless dashboard smoke test
+```
+
+CI runs both on Python 3.11 and 3.12 for every push to `main` and every pull request.
+Work on a feature branch and open a pull request; keep `main` deployable, since
+Streamlit Community Cloud redeploys the dashboard from it.
 
 ---
 
@@ -122,7 +157,7 @@ jupyter notebook notebooks/
 ### TVA Electricity Grid Power Mix
 - **What:** Hourly generation by fuel type (MWh) for the Tennessee Valley Authority grid
 - **Period:** January 2019 – December 2022
-- **Source:** EIA API v2 (`electricity/rto/fuel-type-data`)
+- **Source:** EIA API v2 (`electricity/rto/fuel-type-data`) — hourly periods are UTC and are converted to Eastern time
 - **Fuel types:** Coal (COL), Natural Gas (NG), Nuclear (NUC), Petroleum (OIL), Solar (SUN), Hydro (WAT), Wind (WND), Other (OTH)
 
 ---
@@ -131,12 +166,23 @@ jupyter notebook notebooks/
 
 | Parameter | Value | Source |
 |-----------|-------|--------|
-| GPU active threshold | 300 W (total of 6 GPUs) | ORNL V100 idle ~180 W |
+| GPU active threshold | 250 W (total of 6 GPUs) | ORNL V100 idle ~180 W; validated in Notebook 01 |
 | Shiftable workload fraction | 30% (central estimate) | Literature review (Appendix) |
 | Sensitivity range | 20% – 40% | Literature review |
 | Coal emission factor | 1,000 gCO₂/kWh | IPCC AR5 lifecycle |
 | Natural Gas emission factor | 450 gCO₂/kWh | IPCC AR5 lifecycle |
 | Nuclear / Solar / Hydro / Wind | 0 gCO₂/kWh | IPCC AR5 lifecycle |
+
+## Key Results
+
+| Metric | Value |
+|--------|-------|
+| Mean cluster utilisation | 76.5% |
+| Carbon saved (5 snapshot days, 30% flex) | 4,351.7 kg → 2.75% reduction |
+| Unconstrained annual potential | 318 tCO₂/yr (sensitivity 212–424) |
+| Capacity-aware ceiling | 70 tCO₂/yr |
+| Realistic, forecast-driven saving | ≈ 0 tCO₂/yr (−1) |
+| Best forecaster (XGBoost) | MAE 18.48 gCO₂/kWh |
 
 ---
 

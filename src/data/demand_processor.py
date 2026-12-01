@@ -20,9 +20,11 @@ Processing steps
 
 Timezone note
 ─────────────
-The EIA / TVA grid data is published in Eastern Prevailing Time (EPT).
-ORNL data is UTC.  Converting ORNL to Eastern before flooring to the hour
-ensures demand and supply records join on the same local-time index.
+Both ORNL telemetry and the EIA "hourly" TVA data are published in UTC.
+Each is converted to Eastern Prevailing Time (the facility's local clock)
+before joining, so demand and supply records share the same local-time index.
+Note each ORNL file covers one UTC day, i.e. 19:00/20:00 the previous
+evening to 18:00/19:00 Eastern.
 """
 
 import gc
@@ -133,7 +135,7 @@ def validate_gpu_threshold(filepath: Path) -> pd.Series:
 
     pcts = [0, 5, 10, 25, 50, 75, 90, 95, 99, 100]
     logger.info("Total-GPU-power distribution (W) — %s", filepath.name)
-    for p, v in zip(pcts, np.percentile(total_gpu.dropna(), pcts)):
+    for p, v in zip(pcts, np.percentile(total_gpu.dropna(), pcts), strict=True):
         marker = " ← threshold" if abs(v - GPU_ACTIVE_THRESHOLD_W) < 50 else ""
         logger.info(f"  p{p:3d}: {v:8.1f} W{marker}")
 

@@ -6,8 +6,7 @@ aggregating a mix chart up to a week/month/year must sum generation first
 and compute shares afterwards. Averaging pre-computed daily percentages
 would silently misweight days with different total generation volumes.
 
-Narrow and separate from build_dashboard_data.py: that script has stale KPI
-placeholders that don't match the deployed kpis.json, and must not be re-run.
+Called by build_dashboard_data.py; can also be run on its own.
 
 Usage (from project root):
     python scripts/build_fuel_mix_daily.py
@@ -26,6 +25,7 @@ FUELS = ["COL", "NG", "NUC", "OIL", "OTH", "SUN", "WAT", "WND"]
 
 def main():
     supply = pd.read_csv(SUPPLY, parse_dates=["datetime"])
+    supply = supply[supply["datetime"] >= "2019-01-01"].copy()   # drop 2018-12-31 tz stub
     supply["date"] = supply["datetime"].dt.date
 
     daily_gen = supply.groupby("date")[FUELS].sum().reset_index()

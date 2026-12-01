@@ -50,9 +50,20 @@ LAG_HOURS = [1, 2, 3, 6, 12, 24, 48, 168]      # identical to src/models/feature
 XGB_PARAMS = dict(n_estimators=400, max_depth=6, learning_rate=0.05,
                   subsample=0.8, colsample_bytree=0.8, random_state=42, n_jobs=-1)
 
-# The original aggregate-CI XGBoost benchmark (data/processed/forecast_comparison_all.csv),
-# reported here for direct side-by-side comparison without re-running it.
-AGGREGATE_XGB = {"MAE": 17.953, "RMSE": 23.805, "MAPE": 6.804}
+
+
+def load_aggregate_xgb() -> dict:
+    """
+    The aggregate-CI XGBoost benchmark, read from Notebook 04's saved
+    comparison table so this script always compares against the current run
+    rather than a stale hard-coded figure.
+    """
+    path = OUT_DIR / "forecast_comparison.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found — run notebooks/04_forecasting.ipynb first.")
+    comp = pd.read_csv(path).set_index("model")
+    row = comp.loc["XGBoost"]
+    return {"MAE": float(row["MAE"]), "RMSE": float(row["RMSE"]), "MAPE": float(row["MAPE"])}
 
 
 # ── Per-fuel feature engineering (mirrors src/models/features.py, parametrised) ─
@@ -102,7 +113,6 @@ class FuelForecaster:
 
     def forecast(self, history_df, horizon=48):
         series = list(history_df[self.fuel].values)
-        last_row = history_df.iloc[-1]
         origin_ts = history_df["datetime"].iloc[-1]
         preds = []
         for h in range(1, horizon + 1):
@@ -144,31 +154,36 @@ def mix_to_ci(fuel_preds: dict, horizon: int) -> np.ndarray:
     return ci
 
 
-# ── Main: fit 8 per-fuel models, run rolling-origin eval, compare to aggregate ──
+# ── Reusable core: fit 8 per-fuel models, run rolling-origin eval ──────────────
 
-def main():
-    print(f"Loading {SUPPLY} …")
-    df = pd.read_csv(SUPPLY, parse_dates=["datetime"]).sort_values("datetime").reset_index(drop=True)
-    df = add_calendar_features(df)
-    for fuel in ALL_FUELS:
-        df = add_fuel_features(df, fuel)
+def fit_and_evaluate_decomposed(df: pd.DataFrame, horizon: int = 48, step: int = 24,
+                                test_start: str = TEST_START, verbose: bool = True):
+    """
+    Fit one XGBoost model per fuel and run the same rolling-origin protocol as
+    the aggregate benchmark. `df` must already have calendar + per-fuel lag
+    features (see add_calendar_features / add_fuel_features) and the columns
+    in ALL_FUELS plus carbon_intensity_gCO2_per_kWh.
 
-    train_df, test_df = time_split(df, test_start=TEST_START)
+    Returns (ci_df, decomposed_metrics, fuel_diag_df) — reused by both the
+    original TVA script (main(), below) and the cross-grid comparison script.
+    """
+    train_df, _ = time_split(df, test_start=test_start)
 
-    print(f"\nFitting {len(ALL_FUELS)} per-fuel XGBoost models "
-         f"(same hyperparameters as the aggregate benchmark) …")
+    if verbose:
+        print(f"\nFitting {len(ALL_FUELS)} per-fuel XGBoost models "
+             f"(same hyperparameters as the aggregate benchmark) …")
     models = {}
     for fuel in ALL_FUELS:
         models[fuel] = FuelForecaster(fuel).fit(train_df)
-        print(f"  {fuel} fitted on {len(train_df):,} rows")
+        if verbose:
+            print(f"  {fuel} fitted on {len(train_df):,} rows")
 
-    # rolling-origin evaluation: same origins/horizon/step as the aggregate benchmark
-    horizon, step = 48, 24
-    cut = pd.Timestamp(TEST_START)
+    cut = pd.Timestamp(test_start)
     test_idx = df.index[df["datetime"] >= cut].tolist()
     origins = test_idx[::step]
-    print(f"\nRunning rolling-origin evaluation: {len(origins)} origins, "
-         f"{horizon}h horizon, {step}h step …")
+    if verbose:
+        print(f"\nRunning rolling-origin evaluation: {len(origins)} origins, "
+             f"{horizon}h horizon, {step}h step …")
 
     ci_records = []
     fuel_records = {f: [] for f in ALL_FUELS}
@@ -200,11 +215,35 @@ def main():
                 "actual": actual_window["carbon_intensity_gCO2_per_kWh"].iloc[k],
                 "predicted": ci_pred[k],
             })
-        if (oi + 1) % 20 == 0 or oi == len(origins) - 1:
+        if verbose and ((oi + 1) % 20 == 0 or oi == len(origins) - 1):
             print(f"  origin {oi+1}/{len(origins)} done")
 
     ci_df = pd.DataFrame(ci_records)
     decomposed_metrics = compute_metrics(ci_df["actual"], ci_df["predicted"], label="Decomposed (per-fuel XGBoost)")
+
+    fuel_diag = []
+    for fuel in ALL_FUELS:
+        fr = pd.DataFrame(fuel_records[fuel])
+        m = compute_metrics(fr["actual"], fr["predicted"], label=fuel)
+        mean_gen = fr["actual"].mean()
+        pct = m["MAE"] / mean_gen * 100 if mean_gen > 0 else float("nan")
+        fuel_diag.append({"fuel": fuel, "MAE_MWh": m["MAE"], "mean_gen_MWh": round(mean_gen, 1),
+                          "MAE_pct_of_mean": round(pct, 1), "emission_factor": EMISSION_FACTORS[fuel]})
+
+    return ci_df, decomposed_metrics, pd.DataFrame(fuel_diag)
+
+
+# ── Main (TVA): reuse the core above, compare to the hardcoded TVA aggregate ──
+
+def main():
+    print(f"Loading {SUPPLY} …")
+    df = pd.read_csv(SUPPLY, parse_dates=["datetime"]).sort_values("datetime").reset_index(drop=True)
+    df = add_calendar_features(df)
+    for fuel in ALL_FUELS:
+        df = add_fuel_features(df, fuel)
+
+    ci_df, decomposed_metrics, fuel_diag_df = fit_and_evaluate_decomposed(df)
+    AGGREGATE_XGB = load_aggregate_xgb()
 
     print("\n" + "=" * 78)
     print("RESULT — decomposed vs aggregate CI forecast (identical evaluation protocol)")
@@ -222,19 +261,12 @@ def main():
 
     print("\n--- per-fuel forecast accuracy (diagnostic) ---")
     print(f"{'Fuel':6s} {'MAE (MWh)':>12s} {'Mean gen (MWh)':>16s} {'MAE % of mean':>15s}")
-    fuel_diag = []
-    for fuel in ALL_FUELS:
-        fr = pd.DataFrame(fuel_records[fuel])
-        m = compute_metrics(fr["actual"], fr["predicted"], label=fuel)
-        mean_gen = fr["actual"].mean()
-        pct = m["MAE"] / mean_gen * 100 if mean_gen > 0 else float("nan")
-        fuel_diag.append({"fuel": fuel, "MAE_MWh": m["MAE"], "mean_gen_MWh": round(mean_gen, 1),
-                          "MAE_pct_of_mean": round(pct, 1), "emission_factor": EMISSION_FACTORS[fuel]})
-        print(f"{fuel:6s} {m['MAE']:12.1f} {mean_gen:16.1f} {pct:14.1f}%")
+    for _, row in fuel_diag_df.iterrows():
+        print(f"{row['fuel']:6s} {row['MAE_MWh']:12.1f} {row['mean_gen_MWh']:16.1f} {row['MAE_pct_of_mean']:14.1f}%")
 
     # save outputs for the report / dashboard
     ci_df.to_csv(OUT_DIR / "decomposed_ci_forecast_results.csv", index=False)
-    pd.DataFrame(fuel_diag).to_csv(OUT_DIR / "decomposed_per_fuel_accuracy.csv", index=False)
+    fuel_diag_df.to_csv(OUT_DIR / "decomposed_per_fuel_accuracy.csv", index=False)
     summary = pd.DataFrame([
         {"model": "Aggregate XGBoost (direct CI)", **AGGREGATE_XGB, "n": decomposed_metrics["n"]},
         {"model": "Decomposed (per-fuel XGBoost)", "MAE": decomposed_metrics["MAE"],

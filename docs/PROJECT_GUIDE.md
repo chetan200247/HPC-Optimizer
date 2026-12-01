@@ -124,7 +124,10 @@ HPC Optimizer/
 │   ├── models/
 │   │   ├── features.py          # 27 engineered forecasting features
 │   │   ├── evaluation.py        # split, metrics, rolling-origin harness
-│   │   └── forecaster.py        # Baseline, SARIMA, Prophet, XGBoost, LSTM
+│   │   ├── forecaster.py        # Baseline, SARIMA, Prophet, XGBoost, LSTM, sklearn models
+│   │   ├── optimizer.py         # Greedy, LP (PuLP/CBC), carbon-blind, load-shift LP, carbon+cost
+│   │   ├── pricing.py           # Representative Time-of-Use tariff
+│   │   └── simulator.py         # Event-driven scheduler with preemption
 │   └── utils/
 │       └── logger.py            # shared logging format
 ├── pipelines/
@@ -133,10 +136,17 @@ HPC Optimizer/
 │   ├── 01_data_acquisition.ipynb
 │   ├── 02_data_integration.ipynb
 │   ├── 03_descriptive_eda.ipynb
-│   └── 04_forecasting.ipynb
+│   ├── 04_forecasting.ipynb
+│   └── 05_optimisation.ipynb
+├── scripts/                     # dashboard data build, report PDFs, CAISO & per-fuel experiments
+├── app/
+│   ├── main.py                  # Streamlit dashboard (Ops Manager + CSRD views)
+│   └── data/                    # small precomputed CSV/JSON the dashboard reads
 ├── diagrams/                    # as-is, to-be, technology architecture (draw.io)
 ├── docs/
-│   └── PROJECT_GUIDE.md         # this file
+│   ├── PROJECT_GUIDE.md         # this file
+│   ├── DEPLOY.md                # Streamlit Community Cloud deployment
+│   └── report/                  # full report + companion PDFs
 ├── requirements.txt
 ├── .env.example
 └── README.md
@@ -158,12 +168,12 @@ everywhere.
         ▼                              ▼
   demand_processor.py            supply_processor.py
    UTC→Eastern                    long→wide pivot
-   GPU>300W = active              carbon intensity calc
+   GPU>250W = active              carbon intensity calc
    minute→hourly rollup           rolling + calendar features
         │                              │
         ▼                              ▼
   demand_engineered.csv          supply_engineered.csv
-   (120 rows)                     (35,064 rows)
+   (120 rows)                     (35,060 rows)
         │                              │
         └──────────────┬───────────────┘
                        ▼
@@ -209,6 +219,7 @@ Run in order:
 | `02_data_integration.ipynb` | Runs pipeline, demand/supply/carbon charts |
 | `03_descriptive_eda.ipynb` | 11 EDA charts incl. the "moving clean window" insight |
 | `04_forecasting.ipynb` | Model comparison, 5 forecasting charts |
+| `05_optimisation.ipynb` | Greedy vs LP scheduling, load-shift LP, savings hierarchy |
 
 To execute a notebook headless (and save outputs in place):
 ```bash
@@ -232,9 +243,10 @@ generation fetched from the EIA API v2 (mandatory FERC Order 830 reporting). The
 fetcher paginates 5,000 rows/page and skips if the file already exists.
 
 **Integration — key decisions:**
-- **Timezone:** ORNL is UTC, TVA is Eastern → convert ORNL to Eastern before
-  joining (verified: 0/120 unmatched rows).
-- **Active classification:** GPU total > 300W = running a job (V100s idle ~180W).
+- **Timezone:** ORNL and the EIA "hourly" TVA data are both UTC → convert both
+  to Eastern before joining (verified: 0/120 unmatched rows; TVA solar now peaks
+  at 14:00 ET).
+- **Active classification:** GPU total > 250W = running a job (V100s idle ~180W).
 - **Aggregation:** minute → per-node hourly → cluster hourly (two stages).
 - **Carbon intensity:** `CI = Σ(generation × IPCC_AR5_factor) / total_generation`.
 - **Anomalies:** negatives clipped to 0 (pumped hydro, sensor faults); nulls filled
@@ -245,26 +257,52 @@ fetcher paginates 5,000 rows/page and skips if the file already exists.
 
 Three layers — demand, supply, integrated. **The headline finding:** the grid's
 clean window *moves unpredictably*. Hour-of-day CI averaged over 4 years spans only
-~8 gCO₂/kWh (looks flat), but *within a single day* the range averages 51 gCO₂/kWh.
-The most-frequent cleanest hour (09:00) is optimal on only 9.4% of days — so a fixed
-"always run at X" rule misses the clean window 90.6% of the time. **This proves
+~9 gCO₂/kWh (looks flat), but *within a single day* the range averages 51 gCO₂/kWh.
+The most-frequent cleanest hour (05:00) is optimal on only 10.0% of days — so a fixed
+"always run at X" rule misses the clean window 90.0% of the time. **This proves
 forecasting is necessary.**
 
 ### Phase 3 — Predictive Forecasting
 
-Forecast CI 48 hours ahead. Four models benchmarked with **rolling-origin
+Forecast CI 48 hours ahead. Seven models benchmarked with **rolling-origin
 evaluation** (122 origins across a 4-month held-out test set), scored on MAE / RMSE /
 MAPE:
 
 | Model | MAE | Verdict |
 |-------|-----|---------|
-| **XGBoost** | **17.95** | Selected — best, beats naive by 6.8% |
-| Naive (24h) | 19.27 | Strong baseline (CI is daily-periodic) |
-| SARIMA | 20.60 | ≈ naive |
-| Prophet | 30.39 | Worst — non-autoregressive |
+| **XGBoost** | **18.48** | Selected — best, beats naive by 4.1% |
+| Naive (24h) | 19.28 | Strong baseline (CI is daily-periodic) |
+| SARIMA | 20.63 | Worse than naive |
+| Prophet | 30.39 | Non-autoregressive |
+| Random Forest* | 19.16 | Marginally beats naive |
+| k-NN (k=15)* | 23.46 | Worse than naive |
+| Linear Regression* | 52.64 | Worst |
 
-XGBoost is ~40% better than naive at short horizons (h+1–6); all models converge to
-naive by h+48. Feature importance confirms recent CI lags dominate.
+\* Not re-run after the UTC/Eastern alignment and feature-leakage fixes: no script
+or notebook in the project produces `forecast_comparison_all.csv`, so these three
+figures pre-date the fixes. The first four rows come from Notebook 04.
+
+A per-fuel ("decomposed") XGBoost variant reached MAE 18.63 on TVA (+0.8%, slightly
+worse) and cut CAISO error from 26.30 to 25.84 (−1.7%), see `scripts/run_decomposed_forecast.py`
+and `scripts/run_cross_grid_comparison.py`.
+
+XGBoost is ~24% better than naive at short horizons (h+1–6), where SARIMA is
+marginally better still; all models converge to naive by h+48. Feature importance confirms recent CI lags dominate.
+
+### Phase 4 — Prescriptive Optimisation
+
+Greedy, LP (PuLP/CBC) and carbon-blind job schedulers, plus a fleet load-shifting
+LP. Savings hierarchy: **318 tCO₂/yr** unconstrained → **70** capacity-aware →
+**≈ 0** realistic with forecast error. Key finding: neither forecast captures the
+opportunity on the 5 snapshot days — XGBoost's flat recursive forecast loses
+134 kg and a "yesterday's profile" forecast loses 12 kg against a 964 kg
+hindsight ceiling, because the clean window moves from day to day. Cost is added via a
+Time-of-Use tariff (`pricing.py`) and a carbon/cost weight.
+
+### Phase 5 — Delivery
+
+Streamlit dashboard (`app/main.py`) with an Operations Manager view (48h forecast,
+job scheduler, carbon/cost slider) and a CSRD Compliance view. See `DEPLOY.md`.
 
 ---
 
@@ -275,7 +313,7 @@ All in `config/settings.py`:
 | Setting | Value | Meaning |
 |---------|-------|---------|
 | `TOTAL_NODES` | 4626 | Summit cluster size |
-| `GPU_ACTIVE_THRESHOLD_W` | 300 | Total GPU W above which a node is "active" |
+| `GPU_ACTIVE_THRESHOLD_W` | 250 | Total GPU W above which a node is "active" |
 | `SHIFTABLE_FRACTION` | 0.30 | Central flexible-workload assumption |
 | `SHIFTABLE_LOW / HIGH` | 0.20 / 0.40 | Sensitivity bounds |
 | `EMISSION_FACTORS` | dict | IPCC AR5 gCO₂/kWh per fuel |
@@ -293,13 +331,16 @@ Emission factors: Coal 1000 · Gas 450 · Oil 800 · Nuclear/Solar/Hydro/Wind 0 
 | File | Rows | Description |
 |------|------|-------------|
 | `demand_engineered.csv` | 120 | Hourly cluster power, utilisation, shiftable energy |
-| `supply_engineered.csv` | 35,064 | Hourly carbon intensity, fuel mix, features |
+| `supply_engineered.csv` | 35,060 | Hourly carbon intensity, fuel mix, features |
 | `integrated.csv` | 120 | Baseline vs optimised carbon, all flex scenarios |
-| `features_for_forecasting.csv` | 35,064 | 27 engineered model features |
-| `forecast_comparison.csv` | 4 | Model MAE/RMSE/MAPE table |
-| `*.png` | 16+ | All EDA and forecasting charts |
+| `features_for_forecasting.csv` | 35,060 | 27 engineered model features |
+| `forecast_comparison.csv` | 4 | Model MAE/RMSE/MAPE table (core models) |
+| `forecast_comparison_all.csv` | 7 | All seven models |
+| `cost_carbon_tradeoff.csv` | 9 | Carbon vs cost weight sweep (Pareto) |
+| `cross_grid_comparison_summary.csv` | 4 | TVA vs CAISO, aggregate vs decomposed |
+| `*.png` | 40+ | All EDA, forecasting and optimisation charts |
 
-Chart prefixes: `eda_*` (Phase 2), `fc_*` (Phase 3).
+Chart prefixes: `eda_*` (Phase 2), `fc_*` (Phase 3), `opt_*` (Phase 4).
 
 ---
 
@@ -309,14 +350,16 @@ Chart prefixes: `eda_*` (Phase 2), `fc_*` (Phase 3).
 |--------|-------|
 | Mean TVA carbon intensity | 283 gCO₂/kWh (range 76–500) |
 | Low-carbon grid share | 56.3% |
-| Mean cluster utilisation | 68.7% |
-| Total shiftable energy (5 days, 30%) | 137,887 kWh |
-| Carbon saved (5 days) | 4,007.6 kg → 2.75% reduction |
-| **Projected annual saving** | **293 tCO₂/year** (30% flex; range 195–390) |
-| Forecast accuracy (XGBoost) | MAE 17.95 gCO₂/kWh |
+| Mean cluster utilisation | 76.5% |
+| Total shiftable energy (5 days, 30%) | 148,785 kWh |
+| Carbon saved (5 days) | 4,351.7 kg → 2.75% reduction |
+| Unconstrained annual potential | 318 tCO₂/year (30% flex; range 212–424) |
+| Capacity-aware ceiling | 70 tCO₂/year |
+| **Realistic, forecast-driven saving** | **≈ 0 tCO₂/year (−1)** |
+| Forecast accuracy (XGBoost) | MAE 18.48 gCO₂/kWh |
 | Hardware cost | €0 |
 
-> The annual figure is a **projection** (mean daily saving × 365) extrapolated from
+> The annual figures are **projections** (mean daily saving × 365) extrapolated from
 > 5 snapshot days, not a measured total.
 
 ---
@@ -334,14 +377,15 @@ Chart prefixes: `eda_*` (Phase 2), `fc_*` (Phase 3).
 
 ---
 
-## 12. What Remains
+## 12. Status and Future Work
 
 | Phase | Scope | Status |
 |-------|-------|--------|
-| **Phase 4 — Prescriptive Optimisation** | Greedy heuristic + Linear Programming (PuLP/CBC) to place jobs in forecast clean windows under node & deadline constraints | Not started |
-| **Phase 5 — Delivery** | Streamlit dashboard: Operations Manager view + CSRD Compliance view, job scheduler widget, audit exports | Not started |
-| **Spatial shifting** | Compare TVA vs other US grids (MISO/CAISO) for cross-regional savings | Optional enhancement |
+| **Phase 4 — Prescriptive Optimisation** | Greedy heuristic + Linear Programming (PuLP/CBC) to place jobs in forecast clean windows under node & deadline constraints | Complete |
+| **Phase 5 — Delivery** | Streamlit dashboard: Operations Manager view + CSRD Compliance view, job scheduler widget, audit exports | Complete |
+| **Spatial shifting** | Compare TVA vs another US grid (CAISO) | Done as a forecasting comparison; cross-regional savings not yet modelled |
 
-The full data-to-insight pipeline (acquisition → integration → descriptive →
-predictive) is **built and validated**. What remains turns those forecasts into
-actionable schedules (Phase 4) and packages them for stakeholders (Phase 5).
+All five phases (acquisition → integration → descriptive → predictive →
+prescriptive → delivery) are **built and validated**. Future work: shape-aware
+and probabilistic forecasting, stochastic/robust optimisation, live SLURM/PBS
+integration, and a continuous facility power trace to replace the five snapshot days.

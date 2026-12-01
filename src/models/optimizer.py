@@ -135,6 +135,13 @@ class GreedyScheduler:
                 if mean_ci < best_ci:
                     best_ci, best_start = mean_ci, t
 
+        if best_ci == float("inf"):
+            # No window before the deadline has spare node capacity — fall back
+            # to running now (same fallback as CarbonBlindScheduler) instead of
+            # reporting an infinite-carbon schedule.
+            return self._result(job, 0, run_now_carbon, run_now_carbon,
+                                run_now_ci, run_now_ci)
+
         scheduled_carbon = energy * best_ci
         return self._result(job, best_start, run_now_carbon, scheduled_carbon,
                             best_ci, run_now_ci)
@@ -310,10 +317,13 @@ class LPScheduler:
             logger.warning(f"LP solver status: {status}")
 
         # ── Extract chosen start times ─────────────────────────────────────
+        # If the MIP is infeasible (e.g. urgent jobs alone exceed capacity) no
+        # variable is set; fall back to running such a job now rather than
+        # raising StopIteration.
         results = []
         for job in jobs:
-            chosen = next(t for t in feasible[job.job_id]
-                          if pulp.value(x[(job.job_id, t)]) > 0.5)
+            chosen = next((t for t in feasible[job.job_id]
+                           if (pulp.value(x[(job.job_id, t)]) or 0) > 0.5), 0)
             energy = job.energy_kwh()
             sched_ci = float(np.mean(ci_forecast[chosen:chosen + job.duration_h]))
             results.append(_make_result(
@@ -398,6 +408,14 @@ def optimize_load_shift(
         prob += float(fixed[d]) + pulp.lpSum(incoming) <= capacity
 
     prob.solve(pulp.PULP_CBC_CMD(msg=0))
+    status = pulp.LpStatus[prob.status]
+    if status != "Optimal":
+        # Infeasible (e.g. fixed load alone exceeds capacity in some hour):
+        # the variable values are meaningless, so report "no shift" instead.
+        logger.warning(f"Load-shift LP status: {status} — returning the unshifted baseline")
+        return LoadShiftResult(
+            baseline_carbon_g=round(baseline, 1), optimized_carbon_g=round(baseline, 1),
+            carbon_saved_g=0.0, carbon_saved_pct=0.0, energy_shifted_kwh=0.0)
 
     # Score the chosen allocation under ACTUAL CI
     optimized = float(np.sum(fixed * ci_actual))
