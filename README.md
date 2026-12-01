@@ -26,19 +26,33 @@ hpc-carbon-optimizer/
 │   ├── raw/                     # ORNL .parquet files + supply_all_years.csv (gitignored)
 │   └── processed/               # Pipeline outputs (gitignored)
 ├── src/
+│   ├── acquisition/
+│   │   └── eia_fetcher.py       # EIA API client (paginated, idempotent)
 │   ├── data/
 │   │   ├── demand_processor.py  # ORNL parquet → hourly cluster metrics
 │   │   ├── supply_processor.py  # TVA CSV → carbon intensity per hour
 │   │   └── integrator.py        # Merge demand + supply, compute carbon metrics
-│   ├── models/                  # Forecasting & optimisation (Phase 3)
+│   ├── models/
+│   │   ├── features.py          # 27 engineered forecasting features
+│   │   ├── evaluation.py        # time split, metrics, rolling-origin harness
+│   │   ├── forecaster.py        # Naive, SARIMA, Prophet, XGBoost, LSTM, sklearn models
+│   │   ├── optimizer.py         # Greedy, LP (PuLP/CBC), carbon-blind, load-shift LP, carbon+cost
+│   │   ├── pricing.py           # Representative Time-of-Use tariff
+│   │   └── simulator.py         # Event-driven scheduler with preemption
 │   └── utils/
 │       └── logger.py
 ├── pipelines/
 │   └── run_integration.py       # CLI runner for the integration phase
 ├── notebooks/
 │   ├── 01_data_acquisition.ipynb
-│   └── 02_data_integration.ipynb
-└── app/                         # Streamlit dashboard (Phase 4)
+│   ├── 02_data_integration.ipynb
+│   ├── 03_descriptive_eda.ipynb
+│   ├── 04_forecasting.ipynb
+│   └── 05_optimisation.ipynb
+├── scripts/                     # Dashboard data build, report PDFs, CAISO & per-fuel experiments
+├── diagrams/                    # As-is / to-be / architecture diagrams (draw.io)
+├── docs/                        # PROJECT_GUIDE.md, DEPLOY.md, report/ (full report + companion PDFs)
+└── app/                         # Streamlit dashboard (Phase 5) + precomputed app/data/
 ```
 
 ---
@@ -108,6 +122,9 @@ jupyter notebook notebooks/
 |----------|-------------|
 | `01_data_acquisition.ipynb` | Schema inspection, GPU threshold validation, EIA API fetch |
 | `02_data_integration.ipynb` | Run pipeline, visualise demand/supply profiles, carbon savings |
+| `03_descriptive_eda.ipynb` | Descriptive EDA incl. the "moving clean window" finding |
+| `04_forecasting.ipynb` | 48h carbon-intensity forecasting, rolling-origin model comparison |
+| `05_optimisation.ipynb` | Greedy vs LP scheduling, load-shift LP, savings hierarchy |
 
 ---
 
@@ -131,12 +148,23 @@ jupyter notebook notebooks/
 
 | Parameter | Value | Source |
 |-----------|-------|--------|
-| GPU active threshold | 300 W (total of 6 GPUs) | ORNL V100 idle ~180 W |
+| GPU active threshold | 250 W (total of 6 GPUs) | ORNL V100 idle ~180 W; validated in Notebook 01 |
 | Shiftable workload fraction | 30% (central estimate) | Literature review (Appendix) |
 | Sensitivity range | 20% – 40% | Literature review |
 | Coal emission factor | 1,000 gCO₂/kWh | IPCC AR5 lifecycle |
 | Natural Gas emission factor | 450 gCO₂/kWh | IPCC AR5 lifecycle |
 | Nuclear / Solar / Hydro / Wind | 0 gCO₂/kWh | IPCC AR5 lifecycle |
+
+## Key Results
+
+| Metric | Value |
+|--------|-------|
+| Mean cluster utilisation | 76.5% |
+| Carbon saved (5 snapshot days, 30% flex) | 4,296.4 kg → 2.73% reduction |
+| Unconstrained annual potential | 314 tCO₂/yr (sensitivity 209–418) |
+| Capacity-aware ceiling | 87 tCO₂/yr |
+| Realistic, forecast-driven saving | 34 tCO₂/yr |
+| Best forecaster (XGBoost) | MAE 17.95 gCO₂/kWh |
 
 ---
 
