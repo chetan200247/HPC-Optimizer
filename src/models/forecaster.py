@@ -19,7 +19,6 @@ Target: carbon_intensity_gCO2_per_kWh
 """
 
 import warnings
-from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -31,6 +30,43 @@ warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 TARGET = "carbon_intensity_gCO2_per_kWh"
+
+_FUEL_LAG_COLS = {"nuc_share_lag_24h": "NUC", "col_share_lag_24h": "COL",
+                  "ng_share_lag_24h": "NG"}
+
+
+def _fuel_lag_provider(history_df: pd.DataFrame):
+    """
+    Return a function h -> {fuel-share-lag feature: value} for forecast step h.
+
+    In training, e.g. nuc_share_lag_24h at hour t is the nuclear share at t-24.
+    For forecast steps h <= 24 that value is already observed in the history,
+    so the real share is used. For h > 24 it lies in the future and the most
+    recent observed share is persisted (we forecast CI, not the fuel mix).
+    Falls back to persisting the origin row's lag features if the raw fuel
+    columns are not available.
+    """
+    from config.settings import ALL_FUELS
+
+    cols = [c for c in _FUEL_LAG_COLS if c in history_df.columns]
+    if not cols:
+        return lambda h: {}
+    last_row = history_df.iloc[-1]
+    if not all(f in history_df.columns for f in ALL_FUELS):
+        fixed = {c: last_row[c] for c in cols}
+        return lambda h: fixed
+
+    total = history_df[ALL_FUELS].sum(axis=1).replace(0, np.nan)
+    shares = {c: (history_df[_FUEL_LAG_COLS[c]] / total).fillna(0).values for c in cols}
+    n = len(history_df)
+
+    def provider(h: int) -> dict:
+        idx = n + h - 25            # row index of (forecast time - 24h)
+        if 0 <= idx < n:
+            return {c: float(shares[c][idx]) for c in cols}
+        return {c: float(shares[c][-1]) for c in cols}
+
+    return provider
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -193,8 +229,8 @@ class XGBoostForecaster:
     During the 48-hour forecast, the short autoregressive lags (1–48h) are
     filled with the model's own previous predictions as the horizon advances.
     The weekly lag (168h) is always observed (168 > 48). Fuel-mix lag features
-    are held at their last observed value across the horizon (we forecast CI,
-    not the fuel mix).
+    (share 24h earlier) are observed for the first 24 steps and held at their
+    last observed value beyond that (we forecast CI, not the fuel mix).
     """
 
     name = "XGBoost"
@@ -233,13 +269,10 @@ class XGBoostForecaster:
         """
         # Working series of CI values: actual history, extended with predictions
         ci = list(history_df[TARGET].values)
-        last_row = history_df.iloc[-1]
         origin_ts = history_df["datetime"].iloc[-1]
 
-        # Persist the most recent fuel-mix lag features across the horizon
-        fuel_feats = {c: last_row[c] for c in
-                      ["nuc_share_lag_24h", "col_share_lag_24h", "ng_share_lag_24h"]
-                      if c in history_df.columns}
+        # Fuel-mix lag features: observed for h <= 24, persisted beyond
+        fuel_feats = _fuel_lag_provider(history_df)
 
         preds = []
         for h in range(1, horizon + 1):
@@ -272,8 +305,8 @@ class XGBoostForecaster:
             feat["month_sin"] = np.sin(2 * np.pi * ts.month / 12)
             feat["month_cos"] = np.cos(2 * np.pi * ts.month / 12)
 
-            # Persisted fuel-mix lags
-            feat.update(fuel_feats)
+            # Fuel-mix lags (observed where available, else persisted)
+            feat.update(fuel_feats(h))
 
             x = pd.DataFrame([feat])[self._feat_cols]
             yhat = float(self._model.predict(x)[0])
@@ -417,11 +450,8 @@ class SklearnForecaster:
 
     def forecast(self, history_df: pd.DataFrame, horizon: int = 48) -> np.ndarray:
         ci = list(history_df[TARGET].values)
-        last_row = history_df.iloc[-1]
         origin_ts = history_df["datetime"].iloc[-1]
-        fuel_feats = {c: last_row[c] for c in
-                      ["nuc_share_lag_24h", "col_share_lag_24h", "ng_share_lag_24h"]
-                      if c in history_df.columns}
+        fuel_feats = _fuel_lag_provider(history_df)
         preds = []
         for h in range(1, horizon + 1):
             ts = origin_ts + pd.Timedelta(hours=h)
@@ -446,7 +476,7 @@ class SklearnForecaster:
             feat["dow_cos"]   = np.cos(2 * np.pi * ts.dayofweek / 7)
             feat["month_sin"] = np.sin(2 * np.pi * ts.month / 12)
             feat["month_cos"] = np.cos(2 * np.pi * ts.month / 12)
-            feat.update(fuel_feats)
+            feat.update(fuel_feats(h))
             x = pd.DataFrame([feat])[self._feat_cols].values
             if self._scaler is not None:
                 x = self._scaler.transform(x)

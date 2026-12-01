@@ -3,9 +3,9 @@ Cross-grid validation of the decomposed-forecasting hypothesis: does
 per-fuel decomposition help more on a renewables/weather-driven grid (CAISO,
 large solar share) than on a baseload-heavy grid (TVA, nuclear/hydro/coal)?
 
-For TVA the aggregate benchmark (17.953 MAE) already exists from an earlier
-run — reused here as a constant so the two grids' numbers are directly
-comparable to what's already been reported. For CAISO both the aggregate
+For TVA the aggregate and decomposed results already exist from
+run_decomposed_forecast.py — read from its saved summary so the two grids'
+numbers are directly comparable to what has been reported. For CAISO both the aggregate
 and decomposed models are fit and evaluated FRESH in this script, since
 TVA's number cannot be reused for a different grid/dataset.
 
@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from config.settings import ALL_FUELS                                       # noqa: E402
 from src.models.evaluation import TEST_START, rolling_origin_eval, compute_metrics  # noqa: E402
-from src.models.features import build_features, get_feature_columns         # noqa: E402
+from src.models.features import build_features         # noqa: E402
 from src.models.forecaster import XGBoostForecaster                         # noqa: E402
 from run_decomposed_forecast import (                                       # noqa: E402
     add_calendar_features, add_fuel_features, fit_and_evaluate_decomposed,
@@ -43,8 +43,18 @@ from run_decomposed_forecast import (                                       # no
 CISO_SUPPLY = ROOT / "data" / "processed" / "supply_ciso_engineered.csv"
 OUT_DIR = ROOT / "data" / "processed"
 
-TVA_AGGREGATE = {"MAE": 17.953, "RMSE": 23.805, "MAPE": 6.804}
-TVA_DECOMPOSED = {"MAE": 17.783}   # from the earlier TVA run (-0.9% vs aggregate)
+
+
+def load_tva_results():
+    """TVA aggregate + decomposed results, read from run_decomposed_forecast.py's output."""
+    path = OUT_DIR / "decomposed_vs_aggregate_summary.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found — run scripts/run_decomposed_forecast.py first.")
+    summ = pd.read_csv(path).set_index("model")
+    agg = summ.loc["Aggregate XGBoost (direct CI)"]
+    dec = summ.loc["Decomposed (per-fuel XGBoost)"]
+    return ({"MAE": float(agg["MAE"]), "RMSE": float(agg["RMSE"]), "MAPE": float(agg["MAPE"])},
+            {"MAE": float(dec["MAE"])})
 
 
 def run_aggregate_benchmark(supply_path: Path, grid_label: str):
@@ -86,6 +96,7 @@ def main():
         raise FileNotFoundError(
             f"{CISO_SUPPLY} not found — run fetch_second_grid.py then process_second_grid.py first.")
 
+    TVA_AGGREGATE, TVA_DECOMPOSED = load_tva_results()
     ciso_agg = run_aggregate_benchmark(CISO_SUPPLY, "CAISO")
     ciso_dec, ciso_fuel_diag = run_decomposed_benchmark(CISO_SUPPLY, "CAISO")
 

@@ -17,7 +17,10 @@ grid carbon intensity and compute:
   optimized_carbon_gCO2  (greedy day-ahead temporal shifting)
       Non-shiftable portion runs at actual CI.
       Shiftable portion is moved to the lowest-CI hour within the same
-      calendar day (the "green window").
+      24-hour snapshot window (the "green window"). Each ORNL snapshot covers
+      one UTC day, i.e. 19:00/20:00 the previous evening to 18:00/19:00
+      Eastern, so the minimum is taken over those 24 observed hours rather
+      than over a local calendar day that the snapshot only half covers.
       = (active_energy_kWh − shiftable_energy_kWh) × CI_actual
       + shiftable_energy_kWh × day_min_CI
 
@@ -43,9 +46,6 @@ from config.settings import (
     DEMAND_OUTPUT,
     SUPPLY_OUTPUT,
     INTEGRATED_OUTPUT,
-    SHIFTABLE_FRACTION,
-    SHIFTABLE_LOW,
-    SHIFTABLE_HIGH,
 )
 from src.utils.logger import get_logger
 
@@ -141,7 +141,7 @@ def _merge(demand: pd.DataFrame, supply: pd.DataFrame) -> pd.DataFrame:
     Join on local Eastern datetime hour.
 
     demand.local_hour  — Eastern naive datetime, floored to the hour
-    supply.datetime    — Eastern naive datetime (parsed from EIA "period")
+    supply.datetime    — Eastern naive datetime (EIA UTC "period" converted)
     Both are in Eastern Prevailing Time with no timezone information attached,
     so a direct equality join is correct.
     """
@@ -151,6 +151,12 @@ def _merge(demand: pd.DataFrame, supply: pd.DataFrame) -> pd.DataFrame:
         right_on="datetime",
         how="left",
     )
+
+    # Replace the supply file's calendar-day min/max with the min/max over each
+    # snapshot's own 24 observed hours (see module docstring).
+    ci_by_snap = merged.groupby("snapshot_date")["carbon_intensity_gCO2_per_kWh"]
+    merged["day_min_ci"] = ci_by_snap.transform("min")
+    merged["day_max_ci"] = ci_by_snap.transform("max")
 
     n_missing = merged["carbon_intensity_gCO2_per_kWh"].isna().sum()
     if n_missing > 0:

@@ -7,7 +7,10 @@ Output : supply_engineered.csv (wide format, one row per hour, with carbon
 
 Processing steps
 ────────────────
-1. Parse the period column ("2019-01-01T00") as Eastern Prevailing Time.
+1. Parse the period column ("2019-01-01T00"). EIA's "hourly" frequency is
+   published in UTC (verified: TVA solar output peaks at 17–18h in the raw
+   file, which is only possible in UTC), so it is converted to Eastern
+   Prevailing Time — the facility's local clock, matching the demand data.
 2. Clean: clip negative generation values (solar measurement artefacts),
    forward/backward-fill the ~1 160 missing value-cells per fuel type.
 3. Pivot from long (one row per fuel type per hour) → wide (one row per hour).
@@ -28,10 +31,10 @@ to both numerator and denominator and cancels out).
 from pathlib import Path
 from typing import Optional
 
-import numpy as np
 import pandas as pd
 
 from config.settings import (
+    FACILITY_TIMEZONE,
     SUPPLY_CSV_CANDIDATES,
     EMISSION_FACTORS,
     CLEAN_FUELS,
@@ -113,9 +116,14 @@ def _clean_and_pivot(df: pd.DataFrame) -> pd.DataFrame:
     """
     Clean the long-format supply DataFrame and pivot to wide (one row per hour).
     """
-    # Parse Eastern Prevailing Time (naive datetime — no DST conversion needed
-    # because we match against demand data on the same naive Eastern index).
-    df["datetime"] = pd.to_datetime(df["period"], format="%Y-%m-%dT%H")
+    # EIA "hourly" periods are UTC. Convert to Eastern Prevailing Time and drop
+    # the tz so the index matches the naive-Eastern demand data (which is
+    # converted UTC -> Eastern the same way in demand_processor.py).
+    df["datetime"] = (
+        pd.to_datetime(df["period"], format="%Y-%m-%dT%H", utc=True)
+        .dt.tz_convert(FACILITY_TIMEZONE)
+        .dt.tz_localize(None)
+    )
 
     # Clip negative values (solar can report −2 MWh due to net-metering artefacts)
     df["value"] = df["value"].clip(lower=0)
@@ -129,12 +137,14 @@ def _clean_and_pivot(df: pd.DataFrame) -> pd.DataFrame:
 
     logger.info(f"  Null values after fill: {df['value'].isna().sum()}")
 
-    # Pivot: rows = hours, columns = fuel types
+    # Pivot: rows = hours, columns = fuel types.
+    # At the autumn DST fall-back, two UTC hours map to the same naive local
+    # 01:00, so average them rather than silently keeping only the first.
     wide = df.pivot_table(
         index="datetime",
         columns="fueltype",
         values="value",
-        aggfunc="first",
+        aggfunc="mean",
     ).reset_index()
 
     wide.columns.name = None
@@ -145,9 +155,9 @@ def _clean_and_pivot(df: pd.DataFrame) -> pd.DataFrame:
             logger.warning(f"Fuel type '{fuel}' missing from data — filled with 0")
             wide[fuel] = 0.0
 
-    # After pivoting, 3 DST-transition hours have nulls in OIL, SUN, WND
-    # because the EIA did not report those fuels for those specific timestamps.
-    # All three are near-zero contributors (OIL ≈ 0%, WND ≈ 0%, SUN ≈ 0% at 06:00).
+    # After pivoting, 3 hours (early November, overnight) have nulls in OIL,
+    # SUN, WND because the EIA did not report those fuels for those timestamps.
+    # All three are near-zero contributors (OIL ≈ 0%, WND ≈ 0%, SUN = 0 at night).
     # Filling with 0 is the correct and conservative treatment.
     remaining_nulls = wide[ALL_FUELS].isnull().sum().sum()
     if remaining_nulls > 0:

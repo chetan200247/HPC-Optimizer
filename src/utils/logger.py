@@ -4,7 +4,6 @@ Shared logging configuration for the HPC Carbon Optimizer pipeline.
 
 import logging
 import sys
-from pathlib import Path
 
 
 def get_logger(name: str, level: int = logging.INFO) -> logging.Logger:

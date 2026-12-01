@@ -9,11 +9,11 @@ Mirrors src/data/supply_processor.py's logic. Kept as a separate script
 (rather than parametrising that TVA-specific module in place) so the
 existing, already-verified TVA pipeline is never at risk of being touched.
 
-EIA's fuel-type-data endpoint reports each respondent's data in that
-respondent's own local prevailing time (TVA -> Eastern; CISO -> Pacific),
-confirmed by supply_processor.py's own docstring for TVA. So — exactly as
-for TVA — the period column is parsed as a naive local datetime, with no
-UTC conversion.
+EIA's fuel-type-data endpoint with frequency="hourly" reports periods in
+UTC (verified: CAISO solar output peaks at 19–20h in the raw file, i.e.
+noon Pacific). So — exactly as for TVA — the period column is converted
+from UTC to the grid's local prevailing time (Pacific for CAISO) and stored
+as a naive local datetime.
 
 Usage (from project root):
     python scripts/process_second_grid.py
@@ -22,13 +22,14 @@ Usage (from project root):
 import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
 from config.settings import EMISSION_FACTORS, CLEAN_FUELS, FOSSIL_FUELS, ALL_FUELS  # noqa: E402
+
+GRID_TIMEZONE = "America/Los_Angeles"   # CAISO local prevailing time
 
 RAW = ROOT / "data" / "raw" / "supply_ciso_all_years.csv"
 OUT = ROOT / "data" / "processed" / "supply_ciso_engineered.csv"
@@ -42,13 +43,15 @@ _SEASON_MAP = {
 
 
 def clean_and_pivot(df: pd.DataFrame) -> pd.DataFrame:
-    df["datetime"] = pd.to_datetime(df["period"], format="%Y-%m-%dT%H")
+    df["datetime"] = (pd.to_datetime(df["period"], format="%Y-%m-%dT%H", utc=True)
+                      .dt.tz_convert(GRID_TIMEZONE).dt.tz_localize(None))
     df["value"] = df["value"].clip(lower=0)
     df = df.sort_values(["fueltype", "datetime"])
     df["value"] = df.groupby("fueltype")["value"].transform(lambda s: s.ffill().bfill())
 
+    # DST fall-back maps two UTC hours onto one local hour — average them.
     wide = df.pivot_table(index="datetime", columns="fueltype", values="value",
-                          aggfunc="first").reset_index()
+                          aggfunc="mean").reset_index()
     wide.columns.name = None
 
     for fuel in ALL_FUELS:

@@ -18,7 +18,7 @@ rather than checkpointing a mid-flight process. The workload is synthetic but
 representative, and clearly labelled as such.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List, Optional
 
 import numpy as np
@@ -84,13 +84,15 @@ class PreemptiveScheduler:
                     best_ci, best_t = m, t
         return best_t
 
-    def place_flexible(self, job: SimJob) -> bool:
-        t = self._cleanest_window(job.arrival, job.deadline, job.nodes, job.duration)
+    def place_flexible(self, job: SimJob, earliest: Optional[int] = None) -> bool:
+        """Place a flexible job no earlier than `earliest` (default: its arrival)."""
+        lo = job.arrival if earliest is None else max(job.arrival, earliest)
+        t = self._cleanest_window(lo, job.deadline, job.nodes, job.duration)
         if t is not None:
             self._commit(job, t)
             return True
         # no clean slot — force earliest feasible even at deadline edge
-        for t in range(job.arrival, min(job.deadline, self.H) - job.duration + 1):
+        for t in range(lo, min(job.deadline, self.H) - job.duration + 1):
             if self._fits(t, job.nodes, job.duration):
                 self._commit(job, t); return True
         return False
@@ -123,9 +125,10 @@ class PreemptiveScheduler:
         else:
             self._commit(job, t)   # urgent always runs on time (may exceed cap in rare edge)
 
-        # re-place the bumped flexible jobs into new clean windows
+        # re-place the bumped flexible jobs into new clean windows — no earlier
+        # than the current simulation time t (hours before t are in the past)
         for j in bumped:
-            if not self.place_flexible(j):
+            if not self.place_flexible(j, earliest=t):
                 self.reschedule_fail += 1
 
     def run(self, jobs: List[SimJob]):

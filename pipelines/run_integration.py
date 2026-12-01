@@ -76,7 +76,10 @@ def run(force: bool = False, demand_only: bool = False, supply_only: bool = Fals
         return
 
     # ── Step 3: Integrate ─────────────────────────────────────────────────────
-    if INTEGRATED_OUTPUT.exists() and not force:
+    inputs_newer = INTEGRATED_OUTPUT.exists() and any(
+        p.exists() and p.stat().st_mtime > INTEGRATED_OUTPUT.stat().st_mtime
+        for p in (DEMAND_OUTPUT, SUPPLY_OUTPUT))
+    if INTEGRATED_OUTPUT.exists() and not force and not inputs_newer:
         logger.info(f"\n[Step 3] SKIP — {INTEGRATED_OUTPUT.name} already exists  (use --force to re-run)")
     else:
         logger.info("\n[Step 3] Integrating demand + supply …")
@@ -87,7 +90,7 @@ def run(force: bool = False, demand_only: bool = False, supply_only: bool = Fals
     elapsed = time.time() - start_total
     logger.info(f"\n{'=' * 62}")
     logger.info(f"  Pipeline complete in {elapsed / 60:.1f} min")
-    logger.info(f"  Outputs in: data/processed/")
+    logger.info("  Outputs in: data/processed/")
     logger.info(f"{'=' * 62}")
 
 

@@ -23,7 +23,8 @@ and freely available. It is the same data TVA files as a regulatory submission.
 Output
 ──────
 data/raw/supply_all_years.csv — 280,503 rows, one row per fuel type per hour,
-covering January 2019 through December 2022.
+covering January 2019 through December 2022. The "period" column is in UTC
+(EIA's "hourly" frequency); supply_processor.py converts it to Eastern time.
 """
 
 import os

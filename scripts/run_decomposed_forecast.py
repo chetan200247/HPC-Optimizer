@@ -50,9 +50,20 @@ LAG_HOURS = [1, 2, 3, 6, 12, 24, 48, 168]      # identical to src/models/feature
 XGB_PARAMS = dict(n_estimators=400, max_depth=6, learning_rate=0.05,
                   subsample=0.8, colsample_bytree=0.8, random_state=42, n_jobs=-1)
 
-# The original aggregate-CI XGBoost benchmark (data/processed/forecast_comparison_all.csv),
-# reported here for direct side-by-side comparison without re-running it.
-AGGREGATE_XGB = {"MAE": 17.953, "RMSE": 23.805, "MAPE": 6.804}
+
+
+def load_aggregate_xgb() -> dict:
+    """
+    The aggregate-CI XGBoost benchmark, read from Notebook 04's saved
+    comparison table so this script always compares against the current run
+    rather than a stale hard-coded figure.
+    """
+    path = OUT_DIR / "forecast_comparison.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found — run notebooks/04_forecasting.ipynb first.")
+    comp = pd.read_csv(path).set_index("model")
+    row = comp.loc["XGBoost"]
+    return {"MAE": float(row["MAE"]), "RMSE": float(row["RMSE"]), "MAPE": float(row["MAPE"])}
 
 
 # ── Per-fuel feature engineering (mirrors src/models/features.py, parametrised) ─
@@ -102,7 +113,6 @@ class FuelForecaster:
 
     def forecast(self, history_df, horizon=48):
         series = list(history_df[self.fuel].values)
-        last_row = history_df.iloc[-1]
         origin_ts = history_df["datetime"].iloc[-1]
         preds = []
         for h in range(1, horizon + 1):
@@ -233,6 +243,7 @@ def main():
         df = add_fuel_features(df, fuel)
 
     ci_df, decomposed_metrics, fuel_diag_df = fit_and_evaluate_decomposed(df)
+    AGGREGATE_XGB = load_aggregate_xgb()
 
     print("\n" + "=" * 78)
     print("RESULT — decomposed vs aggregate CI forecast (identical evaluation protocol)")

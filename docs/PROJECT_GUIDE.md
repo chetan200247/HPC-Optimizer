@@ -173,7 +173,7 @@ everywhere.
         │                              │
         ▼                              ▼
   demand_engineered.csv          supply_engineered.csv
-   (120 rows)                     (35,064 rows)
+   (120 rows)                     (35,060 rows)
         │                              │
         └──────────────┬───────────────┘
                        ▼
@@ -243,8 +243,9 @@ generation fetched from the EIA API v2 (mandatory FERC Order 830 reporting). The
 fetcher paginates 5,000 rows/page and skips if the file already exists.
 
 **Integration — key decisions:**
-- **Timezone:** ORNL is UTC, TVA is Eastern → convert ORNL to Eastern before
-  joining (verified: 0/120 unmatched rows).
+- **Timezone:** ORNL and the EIA "hourly" TVA data are both UTC → convert both
+  to Eastern before joining (verified: 0/120 unmatched rows; TVA solar now peaks
+  at 14:00 ET).
 - **Active classification:** GPU total > 250W = running a job (V100s idle ~180W).
 - **Aggregation:** minute → per-node hourly → cluster hourly (two stages).
 - **Carbon intensity:** `CI = Σ(generation × IPCC_AR5_factor) / total_generation`.
@@ -256,9 +257,9 @@ fetcher paginates 5,000 rows/page and skips if the file already exists.
 
 Three layers — demand, supply, integrated. **The headline finding:** the grid's
 clean window *moves unpredictably*. Hour-of-day CI averaged over 4 years spans only
-~8 gCO₂/kWh (looks flat), but *within a single day* the range averages 51 gCO₂/kWh.
-The most-frequent cleanest hour (09:00) is optimal on only 9.4% of days — so a fixed
-"always run at X" rule misses the clean window 90.6% of the time. **This proves
+~9 gCO₂/kWh (looks flat), but *within a single day* the range averages 51 gCO₂/kWh.
+The most-frequent cleanest hour (05:00) is optimal on only 10.0% of days — so a fixed
+"always run at X" rule misses the clean window 90.0% of the time. **This proves
 forecasting is necessary.**
 
 ### Phase 3 — Predictive Forecasting
@@ -269,28 +270,33 @@ MAPE:
 
 | Model | MAE | Verdict |
 |-------|-----|---------|
-| **XGBoost** | **17.95** | Selected — best, beats naive by 6.8% |
-| Naive (24h) | 19.27 | Strong baseline (CI is daily-periodic) |
-| Random Forest | 19.16 | Marginally beats naive |
-| SARIMA | 20.60 | Worse than naive |
-| k-NN (k=15) | 23.46 | Worse than naive |
+| **XGBoost** | **18.48** | Selected — best, beats naive by 4.1% |
+| Naive (24h) | 19.28 | Strong baseline (CI is daily-periodic) |
+| SARIMA | 20.63 | Worse than naive |
 | Prophet | 30.39 | Non-autoregressive |
-| Linear Regression | 52.64 | Worst |
+| Random Forest* | 19.16 | Marginally beats naive |
+| k-NN (k=15)* | 23.46 | Worse than naive |
+| Linear Regression* | 52.64 | Worst |
 
-A per-fuel ("decomposed") XGBoost variant reached MAE 17.78 on TVA (−0.9%) and
-cut CAISO error from 40.09 to 24.25, see `scripts/run_decomposed_forecast.py`
+\* Not re-run after the UTC/Eastern alignment and feature-leakage fixes: no script
+or notebook in the project produces `forecast_comparison_all.csv`, so these three
+figures pre-date the fixes. The first four rows come from Notebook 04.
+
+A per-fuel ("decomposed") XGBoost variant reached MAE 18.63 on TVA (+0.8%, slightly
+worse) and cut CAISO error from 26.30 to 25.84 (−1.7%), see `scripts/run_decomposed_forecast.py`
 and `scripts/run_cross_grid_comparison.py`.
 
-XGBoost is ~40% better than naive at short horizons (h+1–6); all models converge to
-naive by h+48. Feature importance confirms recent CI lags dominate.
+XGBoost is ~24% better than naive at short horizons (h+1–6), where SARIMA is
+marginally better still; all models converge to naive by h+48. Feature importance confirms recent CI lags dominate.
 
 ### Phase 4 — Prescriptive Optimisation
 
 Greedy, LP (PuLP/CBC) and carbon-blind job schedulers, plus a fleet load-shifting
-LP. Savings hierarchy: **314 tCO₂/yr** unconstrained → **87** capacity-aware →
-**34** realistic with forecast error. Key finding: XGBoost's flat recursive
-forecast drives the scheduler badly; a shape-preserving "yesterday's profile"
-forecast captures ~39% of the capacity-aware ceiling. Cost is added via a
+LP. Savings hierarchy: **318 tCO₂/yr** unconstrained → **70** capacity-aware →
+**≈ 0** realistic with forecast error. Key finding: neither forecast captures the
+opportunity on the 5 snapshot days — XGBoost's flat recursive forecast loses
+134 kg and a "yesterday's profile" forecast loses 12 kg against a 964 kg
+hindsight ceiling, because the clean window moves from day to day. Cost is added via a
 Time-of-Use tariff (`pricing.py`) and a carbon/cost weight.
 
 ### Phase 5 — Delivery
@@ -325,9 +331,9 @@ Emission factors: Coal 1000 · Gas 450 · Oil 800 · Nuclear/Solar/Hydro/Wind 0 
 | File | Rows | Description |
 |------|------|-------------|
 | `demand_engineered.csv` | 120 | Hourly cluster power, utilisation, shiftable energy |
-| `supply_engineered.csv` | 35,064 | Hourly carbon intensity, fuel mix, features |
+| `supply_engineered.csv` | 35,060 | Hourly carbon intensity, fuel mix, features |
 | `integrated.csv` | 120 | Baseline vs optimised carbon, all flex scenarios |
-| `features_for_forecasting.csv` | 35,064 | 27 engineered model features |
+| `features_for_forecasting.csv` | 35,060 | 27 engineered model features |
 | `forecast_comparison.csv` | 4 | Model MAE/RMSE/MAPE table (core models) |
 | `forecast_comparison_all.csv` | 7 | All seven models |
 | `cost_carbon_tradeoff.csv` | 9 | Carbon vs cost weight sweep (Pareto) |
@@ -346,11 +352,11 @@ Chart prefixes: `eda_*` (Phase 2), `fc_*` (Phase 3), `opt_*` (Phase 4).
 | Low-carbon grid share | 56.3% |
 | Mean cluster utilisation | 76.5% |
 | Total shiftable energy (5 days, 30%) | 148,785 kWh |
-| Carbon saved (5 days) | 4,296.4 kg → 2.73% reduction |
-| Unconstrained annual potential | 314 tCO₂/year (30% flex; range 209–418) |
-| Capacity-aware ceiling | 87 tCO₂/year |
-| **Realistic, forecast-driven saving** | **34 tCO₂/year** |
-| Forecast accuracy (XGBoost) | MAE 17.95 gCO₂/kWh |
+| Carbon saved (5 days) | 4,351.7 kg → 2.75% reduction |
+| Unconstrained annual potential | 318 tCO₂/year (30% flex; range 212–424) |
+| Capacity-aware ceiling | 70 tCO₂/year |
+| **Realistic, forecast-driven saving** | **≈ 0 tCO₂/year (−1)** |
+| Forecast accuracy (XGBoost) | MAE 18.48 gCO₂/kWh |
 | Hardware cost | €0 |
 
 > The annual figures are **projections** (mean daily saving × 365) extrapolated from
