@@ -1,0 +1,6 @@
+# Dependencies for running lint + tests (used by CI).
+# Dashboard runtime deps, plus what the tested modules need.
+-r requirements.txt
+pulp>=2.7,<4      # PuLP 4 removed the LpVariable/PULP_CBC_CMD API used by optimizer.py
+pytest>=8
+ruff>=0.6

@@ -135,7 +135,7 @@ jupyter notebook notebooks/
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt pytest ruff
+pip install -r requirements-test.txt
 ruff check .        # lint (rules configured in pyproject.toml)
 pytest              # unit tests + headless dashboard smoke test
 ```
