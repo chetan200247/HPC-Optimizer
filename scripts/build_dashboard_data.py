@@ -91,6 +91,8 @@ def main():
         "annual_unconstrained_tco2": round(hier["unconstrained_tco2"]),
         "annual_ceiling_tco2": round(hier["ceiling_tco2"]),
         "annual_realistic_tco2": round(hier["realistic_tco2"]),
+        "realistic_method": hier["realistic_method"],
+        "annual_realistic_dayahead_tco2": round(hier["realistic_dayahead_tco2"]),
         "total_nodes": TOTAL_NODES,
         "mean_utilisation_pct": round(demand["utilization_rate"].mean() * 100, 1),
     }

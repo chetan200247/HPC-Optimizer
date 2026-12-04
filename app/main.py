@@ -868,7 +868,11 @@ elif st.session_state.page == "csrd":
 
         m1, m2, m3, m4 = st.columns(4)
         m1.markdown(card("Projected Annual Saving", f"{kpis['annual_realistic_tco2']}", "tCO₂/yr",
-                         sub="Realistic, forecast-driven", icon="🌱"), unsafe_allow_html=True)
+                         sub="Realistic, forecast-driven", icon="🌱",
+                         info=("Capacity-aware ceiling × the share of it captured on 121 held-out "
+                               "days by " + kpis.get("realistic_method", "the chosen forecast")
+                               + ". A projection, not a measured total.")),
+                   unsafe_allow_html=True)
         m2.markdown(card("Scope 2 Reduction", f"{kpis['reduction_pct']:.2f}", "%",
                          sub="5-day observed", icon="📉"), unsafe_allow_html=True)
         m3.markdown(card("Total Carbon Emission", f"{kpis['total_baseline_kg_5d']:,.0f}", "kg CO₂",

@@ -181,7 +181,7 @@ Streamlit Community Cloud redeploys the dashboard from it.
 | Carbon saved (5 snapshot days, 30% flex) | 4,351.7 kg → 2.75% reduction |
 | Unconstrained annual potential | 318 tCO₂/yr (sensitivity 212–424) |
 | Capacity-aware ceiling | 70 tCO₂/yr |
-| Realistic, forecast-driven saving | ≈ 0 tCO₂/yr (−1) |
+| Realistic, forecast-driven saving | ~45 tCO₂/yr (hourly re-planning; 63% of ceiling on held-out days) |
 | Best forecaster (XGBoost) | MAE 18.48 gCO₂/kWh |
 
 ---

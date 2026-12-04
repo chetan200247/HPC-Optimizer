@@ -293,10 +293,12 @@ marginally better still; all models converge to naive by h+48. Feature importanc
 
 Greedy, LP (PuLP/CBC) and carbon-blind job schedulers, plus a fleet load-shifting
 LP. Savings hierarchy: **318 tCO₂/yr** unconstrained → **70** capacity-aware →
-**≈ 0** realistic with forecast error. Key finding: neither forecast captures the
-opportunity on the 5 snapshot days — XGBoost's flat recursive forecast loses
-134 kg and a "yesterday's profile" forecast loses 12 kg against a 964 kg
-hindsight ceiling, because the clean window moves from day to day. Cost is added via a
+**~45** realistic with forecast error. A day-ahead plan captures almost nothing on
+the 5 snapshot days, because the clean window moves from day to day. Re-planning
+every hour with a direct multi-horizon XGBoost forecast fixes most of this: chosen
+on a 2021–22 validation year, it captures 63% of the hindsight saving on 121
+held-out days (2022-09 to 2022-12) and loses carbon on 7% of them, against 25%
+for the original day-ahead XGBoost. See `scripts/evaluate_scheduling_forecasts.py`. Cost is added via a
 Time-of-Use tariff (`pricing.py`) and a carbon/cost weight.
 
 ### Phase 5 — Delivery
@@ -355,7 +357,7 @@ Chart prefixes: `eda_*` (Phase 2), `fc_*` (Phase 3), `opt_*` (Phase 4).
 | Carbon saved (5 days) | 4,351.7 kg → 2.75% reduction |
 | Unconstrained annual potential | 318 tCO₂/year (30% flex; range 212–424) |
 | Capacity-aware ceiling | 70 tCO₂/year |
-| **Realistic, forecast-driven saving** | **≈ 0 tCO₂/year (−1)** |
+| **Realistic, forecast-driven saving** | **~45 tCO₂/year** (70 × 63% held-out capture) |
 | Forecast accuracy (XGBoost) | MAE 18.48 gCO₂/kWh |
 | Hardware cost | €0 |
 

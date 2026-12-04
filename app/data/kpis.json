@@ -8,7 +8,9 @@
   "reduction_pct": 2.75,
   "annual_unconstrained_tco2": 318,
   "annual_ceiling_tco2": 70,
-  "annual_realistic_tco2": -1,
+  "annual_realistic_tco2": 45,
+  "realistic_method": "Hourly re-plan \u00b7 direct XGBoost (held-out capture 63%)",
+  "annual_realistic_dayahead_tco2": -1,
   "total_nodes": 4626,
   "mean_utilisation_pct": 76.5
 }

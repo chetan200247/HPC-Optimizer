@@ -10,8 +10,12 @@ snapshot days:
      (integrator.py, `projected_annual_saving_tCO2`).
   2. Capacity-aware ceiling  — load-shift LP under the cluster's capacity
      limit, deciding with the ACTUAL CI (perfect hindsight).
-  3. Realistic forecast-driven — the same LP deciding with a day-ahead
-     "yesterday's profile" forecast, scored on the actual CI.
+  3. Realistic forecast-driven — the capacity-aware ceiling × the capture rate
+     of the best forecasting strategy on held-out data (hourly re-planning with
+     a direct multi-horizon XGBoost; see scripts/evaluate_scheduling_forecasts.py,
+     which writes data/processed/scheduling_strategy.json). The original
+     day-ahead "yesterday's profile" result on the 5 snapshots is kept as
+     `realistic_dayahead_tco2` for comparison.
 
 Each snapshot window is the 24 contiguous Eastern hours an ORNL file covers
 (19:00/20:00 the previous evening onward), so arrays are ordered by
@@ -19,7 +23,9 @@ Each snapshot window is the 24 contiguous Eastern hours an ORNL file covers
 different calendar days together.
 """
 
-from typing import Dict, Tuple
+import json
+from pathlib import Path
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -28,6 +34,16 @@ from src.models.optimizer import optimize_load_shift
 
 TARGET = "carbon_intensity_gCO2_per_kWh"
 MAX_DELAY_H = 12
+STRATEGY_FILE = Path(__file__).resolve().parents[2] / "data" / "processed" / "scheduling_strategy.json"
+
+
+def load_strategy_result(path: Path = STRATEGY_FILE) -> Optional[dict]:
+    """The scheduling-forecast backtest result, or None if it has not been run."""
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return None
 
 
 def day_window_arrays(integ: pd.DataFrame, day: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray, pd.Timestamp]:
@@ -67,9 +83,19 @@ def savings_hierarchy(integ: pd.DataFrame, supply: pd.DataFrame) -> Dict[str, fl
                      "shiftable_kWh": float(sh.sum())})
     detail = pd.DataFrame(rows).set_index("day")
     n = len(days)
+    ceiling = float(detail["hindsight_saved_kg"].sum() / n * 365 / 1000)
+    dayahead = float(detail["forecast_saved_kg"].sum() / n * 365 / 1000)
+    strat = load_strategy_result()
+    if strat is not None:
+        realistic = ceiling * strat["test_capture_pct_of_hindsight"] / 100
+        method = f'{strat["chosen_strategy"]} (held-out capture {strat["test_capture_pct_of_hindsight"]:.0f}%)'
+    else:
+        realistic, method = dayahead, "Day-ahead · yesterday's profile (5 snapshot days)"
     return {
         "unconstrained_tco2": float(integ["projected_annual_saving_tCO2"].iloc[0]),
-        "ceiling_tco2": float(detail["hindsight_saved_kg"].sum() / n * 365 / 1000),
-        "realistic_tco2": float(detail["forecast_saved_kg"].sum() / n * 365 / 1000),
+        "ceiling_tco2": ceiling,
+        "realistic_tco2": realistic,
+        "realistic_method": method,
+        "realistic_dayahead_tco2": dayahead,
         "detail": detail,
     }
