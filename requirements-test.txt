@@ -2,5 +2,6 @@
 # Dashboard runtime deps, plus what the tested modules need.
 -r requirements.txt
 pulp>=2.7,<4      # PuLP 4 removed the LpVariable/PULP_CBC_CMD API used by optimizer.py
+scipy>=1.11       # HiGHS LP solver used by src/models/scheduling.py
 pytest>=8
 ruff>=0.6
